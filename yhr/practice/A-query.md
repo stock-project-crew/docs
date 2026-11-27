@@ -3,10 +3,10 @@
 - 날짜: 2026-11-17 ~ 2026-11-25
 - 계획서: `yhr/review/upgrade-plan.md`의 0절과 A절(가설의 A1~A5 · 파티셔닝, 성공 기준)
 - back-end
-  - `practice/A-query`(로컬 커밋만). `practice/base`(`1bac894`)에서 시작했다.
+  - `practice/A-query`. `practice/base`(`1bac894`)에서 시작했다.
   - 커밋: `1da3686`(A1) → `03320f2`(A3) → `7aa35f6`(미분해 ETF 집계) → `deb1dfa`(계좌 편입 · 제외 합계)
   - 새 V 마이그레이션은 없다. `build.gradle.kts` · `application.yaml` · 워크플로는 바꾸지 않았다.
-- docs: 이 노트뿐이다.
+- docs: 이 노트와 ADR 5(`yhr/decisions/0005-read-performance.md`)
 - 환경
   - 로컬 Docker `pf-a`(Postgres 16.15, 포트 5501, 설정은 기본값: `shared_buffers` 128MB, `work_mem` 4MB, `jit` on).
   - DB
@@ -394,7 +394,7 @@ A2(중앙값 ms, 맞춤 계획; 일반 계획도 거의 같음)
 - **일반 계획 위험(종목 배지)**: `badgesFor`는 일반 계획이면 272ms다. 평소 설정에서는 비용 비교상 맞춤 계획에 머문다고 추론했다. `instrument(symbol)` 인덱스는 운영 표에도 없다(로컬 미러는 PK뿐, 운영은 보지 않음). B가 오래 떠 있는 앱으로 부하를 줄 때 확인할 거리다.
 - **pgjdbc의 준비 문장 전환(5번)**: 문서로만 알고 앱에서 확인하지 않았다. `accountBoundary`처럼 맞춤 계획이 나쁜 문장은 연결마다 처음 몇 번이 느릴 수 있다는 판단이 이 동작에 기대고 있다.
 - **사용자 범위 GROUP BY의 행 수 오예측**: `accountBoundary`와 같은 모양(`… JOIN account a WHERE a.user_id = ? GROUP BY account_id`)이 다른 매퍼에도 있을 수 있다. 찾아보지 않았다.
-- **A1 극단 상황**: 행이 없는 COVERED ETF는 하나당 약 57ms가 붙는다. 갱신이 멈춘 ETF는 40개 모두 멈췄을 때 93ms였다(하나당 약 2ms). 그때 `etf_constituent (etf_instrument_id, as_of)`를 데이터팀에 요청한다. 2026-11-17 운영에는 둘 다 0개였다.
+- **A1 극단 상황**: 행이 없는 COVERED ETF가 1개 있으면 보유 최대 사용자의 판정 조각 한 번이 15ms에서 57ms가 된다. 갱신이 멈춘 ETF는 40개 모두 멈췄을 때 93ms였다(하나당 약 2ms). 그때 `etf_constituent (etf_instrument_id, as_of)`를 데이터팀에 요청한다. 2026-11-17 운영에는 둘 다 0개였다.
 - **데이터 계약과 운영의 차이(기록만, 데이터팀에 묻지 않음, 사용자 결정)**
   - 운영의 UNAVAILABLE ETF 664개 가운데 646개에 구성비중 행이 있었다(2026-11-17). 계약 6.1은 "펼치지 못한 ETF는 행을 만들지 않는다"고 적었다.
   - 원인(사용자가 dataeng origin/main `671b5e1`을 읽음, 이 실습에서 다시 확인하지 않음)
@@ -413,12 +413,12 @@ A2(중앙값 ms, 맞춤 계획; 일반 계획도 거의 같음)
   - ETF 구성이 합성 50개 × 300종목, 운영 COVERED 530개 × 평균 약 62종목으로 다르다.
 - **100배에서 본 것(기록, 원인 미확인)**: summary가 약 130~140ms로 10배의 4배다. 고친 판의 asset-change 이번 달은 처음 5번이 210ms대, 그 뒤 26~51ms였다. B가 100배를 재면 함께 볼 거리다.
 - **파티셔닝의 다른 이득**: 보관 기간 삭제와 VACUUM 범위는 재지 않았다. 보관 기간을 두기로 하면 그때 잰다.
-- **고칠 문서(계획서 A절 "실습 시 고칠 문서"; 이 노트 브랜치에서는 고치지 않음)**
-  - ADR 5 조회 성능: 고칠 것 있음. "실행 계획 미확인"을 이 결과로 채우기, 후보별 판정, 인덱스 목록(추가 없음), 파티셔닝 판정과 행 수 기준 삭제, 채택한 쿼리 모양 네 가지. batch-size와 확정 루프 항목은 A-batch 몫이다.
+- **고칠 문서(계획서 A절 "실습 시 고칠 문서")**
+  - ADR 5 조회 성능: 고쳤다. "실행 계획 미확인"을 이 결과로 채우고, 후보별 판정, 인덱스 목록(추가 없음), 파티셔닝 판정과 행 수 기준 삭제, 채택한 쿼리 모양 네 가지를 적었다. A-batch 몫(batch-size와 확정 루프)도 함께 적었다.
   - `yhr/specs/data-contract.md`: 고칠 것 없음. 인덱스 요청이 없다. 6.1 문장과 운영의 차이(UNAVAILABLE에 행이 있음)는 위에 원인과 함께 기록만 한다.
   - `yhr/specs/alert.md`: 고칠 것 없음. A3를 스키마 변경 없는 lat로 채택했다.
   - `db/external/V14__etf_constituent_mirror.sql` 머리 주석: 고칠 것 없음. 요청하지 않기로 정해 "인덱스는 두지 않는다. 필요하면 운영 실행 계획을 보고 데이터에 요청한다"가 그대로 맞다(읽음).
   - `db/external/V7__portfolio_collection_mirror.sql` 머리 주석: 고칠 것 없음. 인덱스에 관한 문장이 없고, 요청도 하지 않는다(읽음).
   - `yhr/test/` 테스트 설계(성능 범주, 생성기 쓰는 법): 남김. 성능 범주 문서가 아직 없다.
   - `yhr/specs/common.md` 서버 런타임의 처리 상한: A-batch가 고쳤다(`e324358`).
-- **실습 브랜치를 main에 올릴지**: 정하지 않았다. 네 커밋 모두 매퍼 SQL과 테스트만 바꾼다.
+- **main 반영**: 네 커밋을 origin/main 위에 다시 얹어 back-end main에 올렸다(`e3178f6` A1 · `eefe6f1` A3 · `ba84609` 미분해 ETF 집계 · `2faa50c` 계좌 편입 · 제외 합계, 사용자 지시). 매퍼 SQL과 테스트만 바꾸고, 전체 테스트 1,500개가 통과했다.

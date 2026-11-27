@@ -8,7 +8,7 @@
 
 | 과제 | 묻는 것 | 메우는 역량 | 실습 단위 | 상태 | 결론 |
 |---|---|---|---|---|---|
-| A 배치 규모 | 데이터가 10배·100배일 때 어느 쿼리·인덱스·배치 회차가 먼저 무너지나 | 쿼리·인덱스 튜닝 | A-gen, A-query, A-batch | 진행 중. A-gen·A-batch 완료 | 합성 데이터 생성기가 main에 있다. EOD 반영은 10배 4시간 기준을 통과했고 batch-size 100을 유지한다. 1배 동작 확인에서 LOOK_THROUGH가 수 초였다(판정은 A-query) |
+| A 배치 규모 | 데이터가 10배·100배일 때 어느 쿼리·인덱스·배치 회차가 먼저 무너지나 | 쿼리·인덱스 튜닝 | A-gen, A-query, A-batch | 완료 | 쿼리 모양 네 가지를 바꿔 10배 보통 사용자의 LOOK_THROUGH가 1.2초대에서 101~147ms가 됐다(보유 분포가 가정이라 조건부). 인덱스 추가·데이터팀 요청·파티셔닝은 하지 않는다. EOD 반영은 10배 4시간 기준을 통과했고 batch-size 100을 유지한다. 근거는 ADR 5 |
 | B 조회 부하 | 동시 사용자를 늘릴 때 p95 200ms를 지키는 최대 VU와 첫 병목은 | 부하 테스트, 자원 산정 | B | 시작 전 | — |
 | C 잠금·교착 | 이월 잠금의 대기 순환이 실제로 생기고, 생기면 어떻게 풀리나 | 동시성 제어 | C | 완료 | 정상 흐름에서는 도달 불가. 강제하면 검출기가 재배치로 푼다(40P01 0). 잠금 순서 유지 |
 | D 복제본 비용 | 리더 없는 두 복제본이 같은 일을 하는 비용은 얼마이고, 언제 다른 방식이 필요하나 | 동시성 제어, 작업 분배 | D | 시작 전 | — |
@@ -267,7 +267,8 @@ flowchart LR
 | C | 완료. main 반영(`843c432`) | `practice/C` | `practice-note/C` `6059be4` |
 | F | 완료. main 반영(`6d6c18c`·`cb55d7f`·`d0d22d0`) | `practice/F` | main `f45238e`·`2107afe` |
 | A-batch | 완료. main에는 측정 스크립트만 반영(`737098e`) | `practice/A-batch` `ae7f80d`(단계 로그 `bdd764a`는 실습 브랜치만) | main `af684ae` |
-| A-query, B, D | 시작 전 | — | — |
+| A-query | 완료. main 반영(`e3178f6`·`eefe6f1`·`ba84609`·`2faa50c`, 사용자 지시, 전체 테스트 1,500개 통과). ADR 5 갱신(docs main `349f678`·`3b74fc6`) | `practice/A-query` `deb1dfa` | main `e5ce9ec` |
+| B, D | 시작 전 | — | — |
 | E-cluster | 접음. AWS 클러스터가 폐기되어 운영 확인을 하지 않는다(사용자 결정) | — | — |
 | G | 진행 여부 미정 | — | — |
 
@@ -463,17 +464,31 @@ A5
     - `markConnected`(A2)는 100배에서 회차 소요의 36%(batch 1000이면 56~58%)라 규모가 커지면 처음 20%를 넘을 후보다. A-query의 A2 판정에 넘긴다.
   - 재지 않은 것: 100배 `held`, 휴장일이 낀 날, 재시도 사유로 남은 실행이 섞인 날, batch-size를 올렸을 때 수동 동기화의 지연.
   - 측정 스크립트 `scripts/practice/a-batch/run.sh`는 main에 있다.
-- A-query: 측정 안 함.
+- A-query: 완료. 실습 노트 `yhr/practice/A-query.md`, 결정은 ADR 5(`yhr/decisions/0005-read-performance.md`)
+  - 조건: `pf-a`(Postgres 16.15, 기본 설정)의 `portfolio_x10`·`portfolio_x100`, 축의 가운데 값. 100배 API와 파티셔닝은 `portfolio_x100`을 복사한 실험용 DB에서 쟀다.
+  - 후보별 판정(10배)
+    - 채택(쿼리 모양만, 스키마·인덱스 변경 없음): A1 구성비중 최신 기준일(307 / 1,166ms → 3 / 15ms, 중앙값 / 최대 사용자), A3 울린 알림 목록(195ms → 0.9ms). 후보 밖의 계좌 편입·제외 합계(84~88ms → 0.3~1.6ms)와 미분해 ETF 집계(`MATERIALIZED`)도 채택했다. back-end main `e3178f6`·`eefe6f1`·`ba84609`·`2faa50c`.
+    - 불필요: A2(사용자 요청 10.3 → 0.4ms지만 50ms 아래, 확정 판정 배치 쿼리는 인덱스를 쓰지 않았다), A4(2글자 검색에 trigram 효과 없음), A5(9.0 → 3.2ms).
+    - 데이터팀 요청: 없다. 행 없는 COVERED ETF나 갱신이 멈춘 ETF가 운영에 생기면 `etf_constituent (etf_instrument_id, as_of)`를 요청한다(2026-11-17 운영에는 0개).
+  - API 단건 200ms(10배): 보통 사용자 기준 조건부 통과. LOOK_THROUGH가 1,159~1,286ms에서 101~147ms가 됐다. 합성 보유 분포가 가정이라 분포를 고친 뒤 상위 사용자(p95)로 다시 판정한다. 보유 최대 사용자는 572~689ms다.
+  - 파티셔닝(100배, `position_line` 3,000만 행): 하지 않음. 날짜 하나 쿼리는 이득이 없고 범위 쿼리는 모두 느려졌다. ADR 5의 행 수·p95 검토 기준을 지우고 "보관 기간을 두기로 하면 다시 잰다"만 남겼다.
+  - 가설: A1 맞음. A2는 사용자 요청 쪽 맞음, 배치 쪽 틀림(플래너가 해시를 골라 인덱스를 쓰지 않았다). 나머지는 실습 노트 3절.
+  - 기록만 하는 것(사용자 결정)
+    - 일반 계획 위험: 강제하면 `badgesFor` 272ms, 보통 사용자 LOOK_THROUGH 469ms. 평소 설정은 맞춤 계획에 머문다.
+    - 데이터 계약 6.1과 운영의 차이: UNAVAILABLE ETF에도 구성비중 행이 남아 있다. 운영 DB 반영이 지난 행을 지우지 않아서다. 백엔드는 COVERED만 읽어 화면 결과는 맞다.
+  - 넘긴 것
+    - B: 보유 최대 사용자 LOOK_THROUGH 572~689ms(시장 달력 조회, 분해 두 번 계산), 일반 계획 위험, 100배 summary 130~140ms(원인 미확인).
+    - A-gen: 보유 분포가 현실보다 크고(중앙값 40종목·ETF 8개), ETF 구성이 운영과 다르다(합성 50개 × 300종목, 운영 COVERED 530개 × 평균 약 62종목).
 
 ### 실습 시 고칠 문서
 
 - `yhr/test/` 테스트 설계: 성능 범주에 합성 데이터 생성기의 경로와 쓰는 법
-- ADR 5 조회 성능: "실행 계획 미확인", 후보별 판정, 인덱스 목록, 파티셔닝 판정, 스냅샷 회차의 batch-size 100 유지와 그 근거, 확정 단계가 처리 끝난 계좌를 회차마다 다시 도는 비용(고치지 않는 이유와 다시 볼 조건)
+- ADR 5 조회 성능: "실행 계획 미확인", 후보별 판정, 인덱스 목록, 파티셔닝 판정, 스냅샷 회차의 batch-size 100 유지와 그 근거, 확정 단계가 처리 끝난 계좌를 회차마다 다시 도는 비용(고치지 않는 이유와 다시 볼 조건) — 고침(A-query 세션, A-batch 몫 포함)
 - `yhr/specs/common.md` 서버 런타임: 스냅샷 회차의 처리 상한 — 고침(7.1 "보유 스냅샷 생성" 행). 두 대가 겹칠 때의 문장은 D 결과에 따라 다시 본다
-- `yhr/specs/data-contract.md`: etf_constituent·collection_run·instrument 인덱스 요청과 그 근거
-- `yhr/specs/alert.md`: A3를 채택하면 발화 테이블의 역할·키 설명
+- `yhr/specs/data-contract.md`: etf_constituent·collection_run·instrument 인덱스 요청과 그 근거 — 고칠 것 없음(요청하지 않는다)
+- `yhr/specs/alert.md`: A3를 채택하면 발화 테이블의 역할·키 설명 — 고칠 것 없음(스키마를 바꾸지 않는 쿼리 모양을 채택)
 - `yhr/test/` 테스트 설계: 성능 범주(지금 없음)
-- back-end `V7__portfolio_collection_mirror.sql`·`V14__etf_constituent_mirror.sql` 머리 주석: 요청 여부가 정해지면 고친다. 이미 적용된 파일의 주석을 바꿔도 Flyway 검증이 통과하는지 먼저 확인한다
+- back-end `V7__portfolio_collection_mirror.sql`·`V14__etf_constituent_mirror.sql` 머리 주석: 요청 여부가 정해지면 고친다 — 고칠 것 없음(요청하지 않아 지금 주석이 맞다)
 
 ---
 
